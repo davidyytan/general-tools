@@ -1,0 +1,49 @@
+[project]
+name = "general-tools"
+version = "0.1.0"
+description = "Convert documents (Word, PowerPoint, Excel, PDF) into LLM-friendly Markdown; a general-purpose CLI toolkit"
+readme = "README.md"
+requires-python = ">=3.13"
+license = {text = "MIT"}
+authors = [
+    {name = "David Tan", email = "david.tan@davidyytan.com"}
+]
+maintainers = [
+    {name = "David Tan", email = "david.tan@davidyytan.com"}
+]
+keywords = ["docx", "pptx", "xlsx", "pdf", "markdown", "llm", "cli", "convert"]
+dependencies = [
+    "pydantic>=2.10.6",
+    "pydantic-settings>=2.7.1",
+    "typer>=0.20.0",
+    "click>=8.0.0",
+    "questionary>=2.1.1",
+    "rich>=13.0.0",
+    "pymupdf>=1.24.0",
+]
+
+[project.scripts]
+general-tools = "general_tools.cli:app"
+
+[project.urls]
+Homepage = "https://github.com/davidyytan/general-tools"
+Documentation = "https://github.com/davidyytan/general-tools#readme"
+Repository = "https://github.com/davidyytan/general-tools.git"
+Issues = "https://github.com/davidyytan/general-tools/issues"
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["general_tools*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
