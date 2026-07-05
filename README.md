@@ -4,13 +4,12 @@ A general-purpose CLI toolkit. Designed to grow over time — the first capabili
 is **document conversion**: Word (`.docx`), PowerPoint (`.pptx`), Excel (`.xlsx`),
 and PDF (`.pdf`) → LLM-friendly Markdown. OOXML formats are parsed with the Python
 standard library only; PDF uses [PyMuPDF](https://pymupdf.readthedocs.io/) (AGPL).
-The CLI shell matches `git-tools`.
+The CLI shell matches its sibling repo [git-tools](https://github.com/davidyytan/git-tools).
 
 ## Installation
 
 ```bash
-uv tool install -e .
-general-tools --install-completion
+uv tool install -e . && general-tools --install-completion
 ```
 
 If the tool is already installed and you want to refresh the installed tool environment:
@@ -20,14 +19,65 @@ uv tool install -e . --reinstall
 ```
 
 Because the tool is installed in editable mode, normal source changes are picked up
-without reinstalling. Use `--reinstall` after dependency changes.
+without reinstalling. Use `--reinstall` when you want to refresh the tool environment
+itself, such as after dependency changes.
+
+After install, the main entrypoints are:
+
+```bash
+# Configure defaults
+general-tools settings
+
+# Interactive menu
+general-tools
+
+# Direct commands
+general-tools convert report.docx
+general-tools report.docx            # shortcut: a bare path implies `convert`
+```
+
+Configuration and local state live here:
+
+- `~/.general-tools/settings.env`
+  Written by `general-tools settings`. Stores user-level default overrides. Delete `~/.general-tools/` to reset all user settings from scratch. (A legacy `~/.config/general-tools/config.env` is migrated automatically on first run.)
+- `./general-tools.env`
+  Optional repo-local env override file for the current working directory.
+
+## Configuration
+
+Run the settings command to configure conversion defaults:
+
+```bash
+general-tools settings
+```
+
+This opens an interactive picker (press Esc or choose ← Back to go up a level) and saves settings to `~/.general-tools/settings.env`. You can also edit a single setting directly:
+
+```bash
+general-tools settings extract-media false
+general-tools settings recurse true
+general-tools settings console-width-offset -2
+```
+
+Alternatively, copy the example env file for a repo-local override:
+
+```bash
+cp general-tools.env.example general-tools.env
+```
+
+Available settings:
+
+- `GENERAL_TOOLS_EXTRACT_MEDIA` (default `true`)
+- `GENERAL_TOOLS_RECURSE` (default `true`)
+- `GENERAL_TOOLS_CONSOLE_WIDTH_OFFSET` (default `-2`)
+
+Environment variables always take precedence. See [Settings](docs/settings.md) for the full reference.
 
 ## Usage
 
-```bash
-# Interactive menu (convert / config / exit)
-general-tools
+### Convert documents
 
+```bash
 # Convert a single file
 general-tools convert report.docx
 general-tools report.docx            # shortcut: a bare path implies `convert`
@@ -37,12 +87,23 @@ general-tools convert ./decks
 general-tools ./decks                # shortcut form also works for folders
 
 # Options
-general-tools convert ./docs --out-dir ./out   # custom output location
+general-tools convert ./docs --out-dir ./out    # custom output location
 general-tools convert ./docs --no-media         # skip image extraction
 general-tools convert ./docs --no-recurse       # top-level files only
+```
 
-# Configure defaults interactively
-general-tools config
+### Configure defaults
+
+```bash
+general-tools settings
+```
+
+`general-tools settings` is interactive. Use it to set media extraction, folder recursion, and console width defaults. Press Esc (or pick ← Back) to go up one menu level. `general-tools settings <name> [value]` edits a single setting directly, e.g. `general-tools settings extract-media false`.
+
+### Interactive menu
+
+```bash
+general-tools
 ```
 
 ### Interactive vs non-interactive
@@ -75,12 +136,33 @@ Embedded images are extracted (unless `--no-media`) into a sibling
 - **PDF**: one `## Page {n}` section per page; text blocks in reading order,
   detected tables rendered as Markdown, and embedded raster images extracted.
 
-## Configuration
+For per-format details and how to add a new converter, see [Converters](docs/converters.md).
 
-`general-tools config` saves settings to `~/.config/general-tools/config.env`.
-A repo-local `general-tools.env` can override per directory (see
-`general-tools.env.example`). Available settings:
+## Options
 
-- `GENERAL_TOOLS_EXTRACT_MEDIA` (default `true`)
-- `GENERAL_TOOLS_RECURSE` (default `true`)
-- `GENERAL_TOOLS_CONSOLE_WIDTH_OFFSET` (default `-2`)
+### Convert
+
+| Option | Short | Description |
+|--------|-------|-------------|
+| `--out-dir` | `-o` | Output directory (overrides the default location) |
+| `--media/--no-media` | | Extract embedded images into a per-file media folder |
+| `--recurse/--no-recurse` | | Recurse into subfolders when converting a folder |
+
+### Settings
+
+`general-tools settings` is interactive when run bare. It also accepts direct arguments: `general-tools settings <name> [value]` where `<name>` is one of `extract-media`, `recurse`, `console-width-offset`.
+
+## Documentation
+
+- [Settings](docs/settings.md) — where settings live, precedence, and the full reference
+- [Converters](docs/converters.md) — supported formats, output layout, and extension points
+- [GitHub Setup](docs/github-setup.md) — release workflow and branch policy
+- [Style Guide](STYLE.md) — console conventions shared with git-tools
+
+## Contributing
+
+For development setup, branch naming, validation steps, and contribution expectations, see [Contributing](CONTRIBUTING.md).
+
+## Code of Conduct
+
+Community expectations and reporting guidance are in [Code of Conduct](CODE_OF_CONDUCT.md).

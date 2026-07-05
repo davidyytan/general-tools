@@ -10,11 +10,14 @@ wheels/
 .venv
 
 # Local config / overrides
-office-tools.env
+general-tools.env
+
+# Editor
+.zed/debug.json
+.zed/settings.json
 
 # OS
 .DS_Store
 
 # Generated conversion output
-office-md-*/
-*-office-md/
+*-md-*/
