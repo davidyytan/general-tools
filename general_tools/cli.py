@@ -9,18 +9,23 @@ Run ``general-tools`` with no arguments for an interactive menu,
 
 import logging
 import sys
-from typing import Annotated, List, Optional
+from typing import Annotated, Any, Callable, List, Optional
 
 import click
 import questionary
 import typer
 import typer.rich_utils
+from prompt_toolkit.key_binding import KeyBindings, merge_key_bindings
 from questionary import Choice
 from rich.console import Console
 from typer.core import TyperGroup
 
-from general_tools.config.config import settings
-from general_tools.converters.base import TYPER_STYLE, console, error, warning
+from general_tools.settings.settings import (
+    GeneralToolsSettings,
+    reload_settings,
+    settings,
+)
+from general_tools.converters.base import TYPER_STYLE, console, success, warning, error
 
 # Override Typer's console with configurable width offset for terminal border wrapping
 _typer_width = Console(force_terminal=True).width
@@ -47,7 +52,7 @@ class DefaultCommandGroup(TyperGroup):
 
     This lets ``general-tools report.xlsx`` work as a shortcut for
     ``general-tools convert report.xlsx`` while keeping the ``convert`` and
-    ``config`` subcommands available.
+    ``settings`` subcommands available.
     """
 
     def resolve_command(self, ctx: click.Context, args: List[str]):
@@ -84,6 +89,34 @@ def _has_interactive_terminal() -> bool:
     return sys.stdin.isatty() and sys.stdout.isatty()
 
 
+# Sentinel Choice value meaning "go up one menu level" in settings menus.
+_BACK = "__general_tools_back__"
+
+
+def _back_choice() -> Choice:
+    return Choice("← Back", value=_BACK)
+
+
+def _ask_with_back(question: questionary.Question) -> Any:
+    """Ask ``question`` with Esc bound to go back one level.
+
+    Esc makes the prompt return None, which callers treat like "← Back".
+    Ctrl+C still raises KeyboardInterrupt and exits the whole command.
+    """
+    esc_bindings = KeyBindings()
+
+    @esc_bindings.add("escape", eager=True)
+    def _cancel(event: Any) -> None:
+        event.app.exit(result=None)
+
+    application = question.application
+    existing = application.key_bindings
+    application.key_bindings = (
+        merge_key_bindings([existing, esc_bindings]) if existing else esc_bindings
+    )
+    return question.unsafe_ask()
+
+
 # ============================================================================
 # Main Callback
 # ============================================================================
@@ -94,17 +127,19 @@ def main(ctx: typer.Context) -> None:
     """Show interactive menu when no subcommand is provided."""
     _setup_logging()
 
-    if ctx.invoked_subcommand is None:
-        if not _has_interactive_terminal():
-            typer.echo(ctx.get_help())
-            raise typer.Exit(0)
+    if ctx.invoked_subcommand is not None:
+        return
+    if not _has_interactive_terminal():
+        typer.echo(ctx.get_help())
+        raise typer.Exit(0)
 
+    while True:
         try:
             choice = questionary.select(
                 "Select command:",
                 choices=[
                     Choice("convert", value="convert"),
-                    Choice("config", value="config"),
+                    Choice("settings", value="settings"),
                     Choice("exit", value="exit"),
                 ],
                 style=TYPER_STYLE,
@@ -119,10 +154,19 @@ def main(ctx: typer.Context) -> None:
         if choice is None or choice == "exit":
             raise typer.Exit(0)
 
-        if choice == "config":
-            ctx.invoke(config)
-        else:
-            ctx.invoke(convert, interactive=True)
+        # Settings is a detour, not a destination: leaving it lands back here.
+        if choice == "settings":
+            try:
+                _run_settings_menu(done_label="← Back")
+            except (KeyboardInterrupt, EOFError):
+                warning("Operation cancelled by user.")
+                raise typer.Exit(0)
+            # Converters read the settings singleton; pick up any edits.
+            reload_settings()
+            continue
+
+        ctx.invoke(convert, interactive=True)
+        return
 
 
 # ============================================================================
@@ -134,7 +178,7 @@ def main(ctx: typer.Context) -> None:
 def convert(
     path: Annotated[
         Optional[str],
-        typer.Argument(help="File or folder to convert (.docx, .pptx, .xlsx)"),
+        typer.Argument(help="File or folder to convert (.docx, .pptx, .xlsx, .pdf)"),
     ] = None,
     out_dir: Annotated[
         Optional[str],
@@ -142,7 +186,7 @@ def convert(
     ] = None,
     media: Annotated[
         Optional[bool],
-        typer.Option("--media/--no-media", help="Extract embedded images into a per-file .media folder"),
+        typer.Option("--media/--no-media", help="Extract embedded images into a per-file media folder"),
     ] = None,
     recurse: Annotated[
         Optional[bool],
@@ -155,8 +199,8 @@ def convert(
 ) -> None:
     """Convert a document (or folder of documents) to Markdown.
 
-    A single file is written to ./general-md-<uuid>/<name>-<ext>.md.
-    A folder is converted into <folder>-general-md/ beside it, mirroring the tree.
+    A single file is written to ./<name>-md-<uuid>/<name>-<ext>.md.
+    A folder is converted into <folder>-md-<uuid>/ beside it, mirroring the tree.
 
     Examples:
         general-tools convert report.docx
@@ -185,101 +229,216 @@ def convert(
 
 
 # ============================================================================
-# Config Command
+# Settings Command
 # ============================================================================
 
+# Defaults shown alongside settings prompts, sourced from the pydantic field
+# defaults so they cannot drift from what an unset value actually resolves to.
+_SETTING_DEFAULTS = {
+    "extract_media": GeneralToolsSettings.model_fields["extract_media"].default,
+    "recurse": GeneralToolsSettings.model_fields["recurse"].default,
+    "console_width_offset": GeneralToolsSettings.model_fields["console_width_offset"].default,
+}
 
-@app.command()
-def config() -> None:
-    """Configure general-tools settings interactively.
+_TRUE_VALUES = ("1", "true", "yes", "on")
+_FALSE_VALUES = ("0", "false", "no", "off")
 
-    Settings are saved to ~/.config/general-tools/config.env
-    """
-    from general_tools.config.config import save_setting
-    from general_tools.converters.base import success
 
-    if not _has_interactive_terminal():
-        error("general-tools config requires an interactive terminal.")
-        raise typer.Exit(1)
+def _fmt_bool(value: bool) -> str:
+    return "true" if value else "false"
 
-    DEFAULTS = {
-        "extract_media": True,
-        "recurse": True,
-        "console_width_offset": -2,
+
+def _load_settings_state() -> dict[str, Any]:
+    """Re-read persisted settings; the import-time singleton would be stale
+    when the menu is re-entered after edits in the same session."""
+    fresh = GeneralToolsSettings()
+    return {
+        "extract_media": fresh.extract_media,
+        "recurse": fresh.recurse,
+        "console_width_offset": fresh.console_width_offset,
     }
 
-    current = {
-        "extract_media": settings.extract_media,
-        "recurse": settings.recurse,
-        "console_width_offset": settings.console_width_offset,
-    }
 
-    def fmt_bool(v: bool) -> str:
-        return "true" if v else "false"
+def _build_settings_choices(
+    state: dict[str, Any],
+    *,
+    done_label: str = "Done",
+) -> list[Choice]:
+    """Build the top-level settings menu."""
+    return [
+        Choice(f"Extract media: {_fmt_bool(state['extract_media'])}", value="extract-media"),
+        Choice(f"Recurse subfolders: {_fmt_bool(state['recurse'])}", value="recurse"),
+        Choice(f"Console width offset: {state['console_width_offset']}", value="console-width-offset"),
+        Choice(done_label, value="done"),
+    ]
 
-    def build_choices():
-        return [
-            Choice(f"Extract media: {fmt_bool(current['extract_media'])}", value="extract_media"),
-            Choice(f"Recurse subfolders: {fmt_bool(current['recurse'])}", value="recurse"),
-            Choice(f"Console width offset: {current['console_width_offset']}", value="console_width_offset"),
-            Choice("Done", value="done"),
-        ]
 
-    try:
-        while True:
-            choice = questionary.select(
-                "Select setting to edit:",
-                choices=build_choices(),
+def _edit_bool(
+    state: dict[str, Any],
+    *,
+    state_key: str,
+    env_var: str,
+    label: str,
+    value: Optional[str] = None,
+) -> None:
+    from general_tools.settings.settings import save_setting
+
+    direct = value is not None
+    if not direct:
+        current = state[state_key]
+        # Order choices so the current value is first (cursor starts there).
+        ordered = ["Yes", "No"] if current else ["No", "Yes"]
+        selection = _ask_with_back(
+            questionary.select(
+                f"{label} (current: {_fmt_bool(current)}, default: {_fmt_bool(_SETTING_DEFAULTS[state_key])}):",
+                choices=[*ordered, _back_choice()],
                 style=TYPER_STYLE,
                 qmark="❯",
                 pointer="›",
                 instruction="",
-            ).ask()
+            )
+        )
+        if selection is None or selection == _BACK:
+            return
+        new_value = selection == "Yes"
+    else:
+        normalized = value.strip().lower()
+        if normalized in _TRUE_VALUES:
+            new_value = True
+        elif normalized in _FALSE_VALUES:
+            new_value = False
+        else:
+            error(f"Invalid value: {value}. Use true or false.")
+            raise typer.Exit(1)
 
-            if choice is None or choice == "done":
-                break
+    save_setting(env_var, _fmt_bool(new_value))
+    state[state_key] = new_value
+    console.print()
+    success(f"{label} set to {_fmt_bool(new_value)}")
 
-            if choice in ("extract_media", "recurse"):
-                label = "Extract media" if choice == "extract_media" else "Recurse subfolders"
-                # Order choices so the current value is first (cursor starts there).
-                ordered = ["Yes", "No"] if current[choice] else ["No", "Yes"]
-                value_choice = questionary.select(
-                    f"{label}:",
-                    choices=ordered,
-                    style=TYPER_STYLE,
-                    qmark="❯",
-                    pointer="›",
-                    instruction="",
-                ).ask()
-                if value_choice:
-                    new_val = value_choice == "Yes"
-                    env_key = f"GENERAL_TOOLS_{choice.upper()}"
-                    save_setting(env_key, "true" if new_val else "false")
-                    current[choice] = new_val
-                    console.print()
-                    success(f"{label} set to {fmt_bool(new_val)}")
 
-            elif choice == "console_width_offset":
-                offset_input = questionary.text(
-                    f"Console width offset (current: {current['console_width_offset']}, default: {DEFAULTS['console_width_offset']}):",
-                    default=str(current["console_width_offset"]),
-                    style=TYPER_STYLE,
-                    qmark="❯",
-                    instruction="",
-                ).ask()
-                if offset_input is not None and offset_input.strip():
-                    try:
-                        offset = int(offset_input)
-                        save_setting("GENERAL_TOOLS_CONSOLE_WIDTH_OFFSET", str(offset))
-                        current["console_width_offset"] = offset
-                        console.print()
-                        success(f"Console width offset set to {offset}")
-                    except ValueError:
-                        console.print()
-                        warning("Invalid integer value.")
+def _edit_extract_media(state: dict[str, Any], value: Optional[str] = None) -> None:
+    _edit_bool(
+        state,
+        state_key="extract_media",
+        env_var="GENERAL_TOOLS_EXTRACT_MEDIA",
+        label="Extract media",
+        value=value,
+    )
 
-            console.print()
-    except KeyboardInterrupt:
+
+def _edit_recurse(state: dict[str, Any], value: Optional[str] = None) -> None:
+    _edit_bool(
+        state,
+        state_key="recurse",
+        env_var="GENERAL_TOOLS_RECURSE",
+        label="Recurse subfolders",
+        value=value,
+    )
+
+
+def _edit_console_width_offset(state: dict[str, Any], value: Optional[str] = None) -> None:
+    from general_tools.settings.settings import save_setting
+
+    direct = value is not None
+    if not direct:
+        value = _ask_with_back(
+            questionary.text(
+                f"Console width offset (current: {state['console_width_offset']}, default: {_SETTING_DEFAULTS['console_width_offset']}):",
+                default=str(state["console_width_offset"]),
+                style=TYPER_STYLE,
+                qmark="❯",
+                instruction="",
+            )
+        )
+        if value is None or not value.strip():
+            return
+
+    try:
+        offset = int(value)
+    except ValueError:
+        if direct:
+            error("Invalid integer value.")
+            raise typer.Exit(1)
+        console.print()
+        warning("Invalid integer value.")
+        return
+
+    save_setting("GENERAL_TOOLS_CONSOLE_WIDTH_OFFSET", str(offset))
+    state["console_width_offset"] = offset
+    console.print()
+    success(f"Console width offset set to {offset}")
+
+
+# Menu order, and the names accepted by `general-tools settings <name> [value]`.
+_SETTINGS_EDITORS: dict[str, Callable[..., None]] = {
+    "extract-media": _edit_extract_media,
+    "recurse": _edit_recurse,
+    "console-width-offset": _edit_console_width_offset,
+}
+
+
+def _run_settings_menu(*, done_label: str = "Done") -> None:
+    """Interactive settings menu; Esc or the last row leaves it."""
+    state = _load_settings_state()
+    while True:
+        choice = _ask_with_back(
+            questionary.select(
+                "Select setting to edit:",
+                choices=_build_settings_choices(state, done_label=done_label),
+                style=TYPER_STYLE,
+                qmark="❯",
+                pointer="›",
+                instruction="",
+            )
+        )
+        if choice is None or choice == "done":
+            return
+        _SETTINGS_EDITORS[choice](state)
+        console.print()
+
+
+# ignore_unknown_options lets negative values parse as the positional value
+# (e.g. `general-tools settings console-width-offset -3`), which Click would
+# otherwise reject as an unknown option. Known options like --help still work.
+@app.command(name="settings", context_settings={"ignore_unknown_options": True})
+def settings_command(
+    name: Annotated[
+        Optional[str],
+        typer.Argument(
+            help="Setting to edit: " + " · ".join(_SETTINGS_EDITORS),
+            show_default=False,
+        ),
+    ] = None,
+    value: Annotated[
+        Optional[str],
+        typer.Argument(help="New value; omit to edit interactively", show_default=False),
+    ] = None,
+) -> None:
+    """Edit general-tools settings.
+
+    Bare ``general-tools settings`` opens an interactive picker;
+    ``general-tools settings <name> [value]`` goes straight to one setting.
+    Values are saved to ~/.general-tools/settings.env.
+    """
+    try:
+        if name is not None:
+            key = name.strip().lower().replace("_", "-")
+            editor = _SETTINGS_EDITORS.get(key)
+            if editor is None:
+                error(f"Unknown setting: {name}. One of: {' · '.join(_SETTINGS_EDITORS)}")
+                raise typer.Exit(1)
+            if value is None and not _has_interactive_terminal():
+                error("general-tools settings requires an interactive terminal (or pass a value).")
+                raise typer.Exit(1)
+            editor(_load_settings_state(), value)
+            return
+
+        if not _has_interactive_terminal():
+            error("general-tools settings requires an interactive terminal.")
+            raise typer.Exit(1)
+        _run_settings_menu()
+    except (KeyboardInterrupt, EOFError):
         warning("Operation cancelled by user.")
         raise typer.Exit(0)
 

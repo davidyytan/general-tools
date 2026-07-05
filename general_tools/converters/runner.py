@@ -26,7 +26,7 @@ from rich.progress import (
     TextColumn,
 )
 
-from general_tools.config.config import settings
+from general_tools.settings.settings import settings
 
 from .base import (
     MEDIA_TOKEN,

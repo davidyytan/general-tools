@@ -17,7 +17,7 @@ from questionary import Style
 from rich.console import Console
 from rich.panel import Panel
 
-from general_tools.config.config import settings
+from general_tools.settings.settings import settings
 
 # Rich console for styled output
 # - soft_wrap: prevents trailing spaces from creating phantom lines
